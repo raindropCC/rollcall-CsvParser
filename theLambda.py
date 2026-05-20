@@ -22,7 +22,7 @@ CSV_BUCKET = "rollcall-s3-csv"
 NS = {"main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 
 # =========================
-# XLSX Parsing Helpers
+# XLSX Parsing Helper
 # =========================
 def col_letter_to_index(col):
     index = 0
