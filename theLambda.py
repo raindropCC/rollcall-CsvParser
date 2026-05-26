@@ -21,6 +21,71 @@ logger.setLevel(logging.INFO)
 CSV_BUCKET = "rollcall-s3-csv"
 NS = {"main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 
+
+# =========================
+# New Logic
+# =========================
+#Idea, we take the first two files and make copies of them and place them inside the s3 bucket. 
+#Then for NEW IT contractor report, we take the open and closed sheets and make copies of them and place them inside the s3 bucket.
+def process_fileNEW(filename, file_content):
+    try:
+        if not filename.lower().endswith(".xlsx"):
+            logger.info("Skipping unsupported file in process_fileNEW: %s", filename)
+            return []
+
+        timestamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S-%f")
+        base_name = filename.rsplit(".", 1)[0]
+        clean_base = base_name.split(" 2")[0].split("-2")[0].rstrip("- ")
+
+        results = []
+
+        # Special handling for NEW-IT Contractor report: export Open and Closed sheets
+        if filename.startswith("NEW-IT Contractor-VG-Vendor Req Report"):
+            for sheet in ("Open", "Closed"):
+                logger.info("Processing sheet '%s' (NEW-IT) from: %s", sheet, filename)
+                rows = parse_xlsx_to_rows(file_content, sheet_name=sheet)
+                if not rows:
+                    logger.warning("No rows in sheet '%s' of %s", sheet, filename)
+                    continue
+
+                wb = openpyxl.Workbook()
+                ws = wb.active
+                ws.title = sheet
+                for row in rows:
+                    ws.append(row)
+
+                xlsx_buffer = io.BytesIO()
+                wb.save(xlsx_buffer)
+                xlsx_buffer.seek(0)
+
+                xlsx_key = f"{clean_base}-{sheet}-{timestamp}.xlsx"
+                s3.put_object(
+                    Bucket=CSV_BUCKET,
+                    Key=xlsx_key,
+                    Body=xlsx_buffer.getvalue(),
+                    ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                )
+                logger.info("Uploaded XLSX (NEW-IT): %s/%s", CSV_BUCKET, xlsx_key)
+                results.append(xlsx_key)
+
+            return results
+
+        # Default behavior: create a timestamped copy of the incoming file in the CSV bucket
+        copy_key = f"{clean_base}-copy-{timestamp}.xlsx"
+        s3.put_object(
+            Bucket=CSV_BUCKET,
+            Key=copy_key,
+            Body=file_content,
+            ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+        logger.info("Uploaded copy: %s/%s", CSV_BUCKET, copy_key)
+        results.append(copy_key)
+        return results
+
+    except Exception as e:
+        logger.error("Error in process_fileNEW %s: %s", filename, e)
+        return []
+
 # =========================
 # XLSX Parsing Helper
 # =========================
@@ -276,7 +341,7 @@ def lambda_handler(event, context):
             file_content = part.get_payload(decode=True)
             total_files += 1
 
-            results = process_file(filename, file_content)
+            results = process_fileNEW(filename, file_content)
             processed_files.extend(results)
 
             del file_content
