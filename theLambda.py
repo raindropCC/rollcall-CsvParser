@@ -33,7 +33,7 @@ def process_fileNEW(filename, file_content):
             logger.info("Skipping unsupported file in process_fileNEW: %s", filename)
             return []
 
-        timestamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S-%f")
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         base_name = filename.rsplit(".", 1)[0]
         clean_base = base_name.split(" 2")[0].split("-2")[0].rstrip("- ")
 
@@ -85,6 +85,38 @@ def process_fileNEW(filename, file_content):
     except Exception as e:
         logger.error("Error in process_fileNEW %s: %s", filename, e)
         return []
+    
+def splitFileintoSheets(filename, sheet_name):
+    try:
+        # Support bytes (in-memory) or filename path
+        if isinstance(filename, (bytes, bytearray)):
+            wb = openpyxl.load_workbook(io.BytesIO(filename), data_only=True)
+            base_name = "file"
+        else:
+            wb = openpyxl.load_workbook(filename, data_only=True)
+            base_name = filename.rsplit('.', 1)[0]
+
+        if sheet_name in wb.sheetnames:
+            sheet = wb[sheet_name]
+            new_wb = openpyxl.Workbook()
+            new_ws = new_wb.active
+            new_ws.title = sheet_name
+
+            for row in sheet.iter_rows(values_only=True):
+                new_ws.append(list(row))
+
+            output_filename = f"{base_name}-{sheet_name}.xlsx"
+            new_wb.save(output_filename)
+            return output_filename
+        else:
+            logger.warning("Sheet '%s' not found in %s", sheet_name, filename)
+            return None
+    except Exception as e:
+        logger.error("Error splitting file into sheets %s: %s", filename, e)
+        return None
+
+
+
 
 # =========================
 # XLSX Parsing Helper
@@ -95,7 +127,7 @@ def col_letter_to_index(col):
         index = index * 26 + (ord(char.upper()) - ord('A') + 1)
     return index - 1
 
-def parse_xlsx_to_rows(xlsx_bytes, sheet_name=None):
+def parse_xlsx_to_rows(xlsx_bytes, sheet_name=None): #Issue is here
     with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as z:
         shared_strings = []
 
