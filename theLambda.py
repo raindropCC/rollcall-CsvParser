@@ -7,6 +7,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 import csv
 import openpyxl
+from openpyxl.utils import column_index_from_string
 from datetime import datetime
 
 # AWS clients
@@ -39,30 +40,22 @@ def process_fileNEW(filename, file_content):
 
         results = []
 
-        # Special handling for NEW-IT Contractor report: export Open and Closed sheets
+        #For NEW-IT Contractor report, split the two sheets into two seperate excel files Open and Closed
         if filename.startswith("NEW-IT Contractor-VG-Vendor Req Report"):
             for sheet in ("Open", "Closed"):
                 logger.info("Processing sheet '%s' (NEW-IT) from: %s", sheet, filename)
-                rows = parse_xlsx_to_rows(file_content, sheet_name=sheet)
-                if not rows:
-                    logger.warning("No rows in sheet '%s' of %s", sheet, filename)
+
+                # Extract the sheet into a standalone XLSX
+                sheet_bytes = extract_sheet_to_xlsx_bytes(file_content, sheet)
+                if not sheet_bytes:
+                    logger.warning("No rows or sheet '%s' not found in %s", sheet, filename)
                     continue
-
-                wb = openpyxl.Workbook()
-                ws = wb.active
-                ws.title = sheet
-                for row in rows:
-                    ws.append(row)
-
-                xlsx_buffer = io.BytesIO()
-                wb.save(xlsx_buffer)
-                xlsx_buffer.seek(0)
 
                 xlsx_key = f"{clean_base}-{sheet}-{timestamp}.xlsx"
                 s3.put_object(
                     Bucket=CSV_BUCKET,
                     Key=xlsx_key,
-                    Body=xlsx_buffer.getvalue(),
+                    Body=sheet_bytes,
                     ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 )
                 logger.info("Uploaded XLSX (NEW-IT): %s/%s", CSV_BUCKET, xlsx_key)
@@ -86,33 +79,77 @@ def process_fileNEW(filename, file_content):
         logger.error("Error in process_fileNEW %s: %s", filename, e)
         return []
     
-def splitFileintoSheets(filename, sheet_name):
+def extract_sheet_to_xlsx_bytes(xlsx_bytes, sheet_name):
     try:
-        # Support bytes (in-memory) or filename path
-        if isinstance(filename, (bytes, bytearray)):
-            wb = openpyxl.load_workbook(io.BytesIO(filename), data_only=True)
-            base_name = "file"
-        else:
-            wb = openpyxl.load_workbook(filename, data_only=True)
-            base_name = filename.rsplit('.', 1)[0]
-
-        if sheet_name in wb.sheetnames:
-            sheet = wb[sheet_name]
-            new_wb = openpyxl.Workbook()
-            new_ws = new_wb.active
-            new_ws.title = sheet_name
-
-            for row in sheet.iter_rows(values_only=True):
-                new_ws.append(list(row))
-
-            output_filename = f"{base_name}-{sheet_name}.xlsx"
-            new_wb.save(output_filename)
-            return output_filename
-        else:
-            logger.warning("Sheet '%s' not found in %s", sheet_name, filename)
+        wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
+        if sheet_name not in wb.sheetnames:
             return None
+
+        src = wb[sheet_name]
+        new_wb = openpyxl.Workbook()
+        dst = new_wb.active
+        dst.title = src.title
+
+        # Copy cells with values and basic styles/number formats
+        for row in src.iter_rows():
+            for cell in row:
+                # Determine column index safely
+                col_idx = getattr(cell, 'col_idx', None)
+                if col_idx is None:
+                    try:
+                        col_idx = column_index_from_string(cell.column)
+                    except Exception:
+                        continue
+
+                dcell = dst.cell(row=cell.row, column=col_idx, value=cell.value)
+                try:
+                    dcell.number_format = cell.number_format
+                    if getattr(cell, 'has_style', False):
+                        dcell.font = cell.font
+                        dcell.fill = cell.fill
+                        dcell.border = cell.border
+                        dcell.alignment = cell.alignment
+                        dcell.protection = cell.protection
+                except Exception:
+                    pass
+
+        # Copy column widths
+        try:
+            for col_letter, dim in src.column_dimensions.items():
+                if dim.width is not None:
+                    new_wb.active.column_dimensions[col_letter].width = dim.width
+        except Exception:
+            pass
+
+        # Copy row heights
+        try:
+            for idx, dim in src.row_dimensions.items():
+                if getattr(dim, 'height', None) is not None:
+                    new_wb.active.row_dimensions[idx].height = dim.height
+        except Exception:
+            pass
+
+        # Copy merged cells
+        try:
+            for merged in src.merged_cells.ranges:
+                dst.merge_cells(str(merged))
+        except Exception:
+            pass
+
+        # Freeze panes
+        try:
+            if src.freeze_panes:
+                dst.freeze_panes = src.freeze_panes
+        except Exception:
+            pass
+
+        buf = io.BytesIO()
+        new_wb.save(buf)
+        buf.seek(0)
+        return buf.getvalue()
+
     except Exception as e:
-        logger.error("Error splitting file into sheets %s: %s", filename, e)
+        logger.error("Error extracting sheet %s: %s", sheet_name, e)
         return None
 
 
